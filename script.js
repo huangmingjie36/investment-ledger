@@ -4,7 +4,26 @@
   const BACKUP_KEY = "crypto-ledger-backups-v1";
   const LOCK_KEY = "crypto-ledger-lock-v1";
   const SCHEMA_VERSION = 6;
-  const RATE_API = "https://open.er-api.com/v6/latest/USD";
+  const RATE_PROVIDERS = [
+    {
+      url: "https://api.exchangerate-api.com/v4/latest/USD",
+      source: "exchangerate-api.com · USD/CNY 估算",
+      readRate: (data) => Number(data?.rates?.CNY),
+      readDate: (data) => data?.date,
+    },
+    {
+      url: "https://latest.currency-api.pages.dev/v1/currencies/usd.json",
+      source: "currency-api.pages.dev · USD/CNY 估算",
+      readRate: (data) => Number(data?.usd?.cny),
+      readDate: (data) => data?.date,
+    },
+    {
+      url: "https://open.er-api.com/v6/latest/USD",
+      source: "open.er-api.com · USD/CNY 估算",
+      readRate: (data) => Number(data?.rates?.CNY),
+      readDate: (data) => data?.time_last_update_utc,
+    },
+  ];
   const PLAN = {
     targetU: 1431700,
     targetLabel: "总资产目标 143.17 万 U",
@@ -243,22 +262,32 @@
   }
 
   async function refreshRate() {
-    try {
-      const response = await fetch(RATE_API, { cache: "no-store" });
-      if (!response.ok) throw new Error("rate request failed");
-      const data = await response.json();
-      const cny = Number(data?.rates?.CNY);
-      if (!cny) throw new Error("missing CNY");
-      state.rate = {
-        cnyPerUsdt: cny,
-        source: "open.er-api.com · USD/CNY 估算",
-        updatedAt: data.time_last_update_utc || new Date().toISOString(),
-      };
-      saveStateWithoutSnapshot();
-      render();
-    } catch (_error) {
-      render();
+    for (const provider of RATE_PROVIDERS) {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 6000);
+
+      try {
+        const response = await fetch(provider.url, { cache: "no-store", signal: controller.signal });
+        if (!response.ok) throw new Error("rate request failed");
+        const data = await response.json();
+        const cny = provider.readRate(data);
+        if (!cny) throw new Error("missing CNY");
+        state.rate = {
+          cnyPerUsdt: cny,
+          source: provider.source,
+          updatedAt: provider.readDate(data) || new Date().toISOString(),
+        };
+        saveStateWithoutSnapshot();
+        render();
+        return;
+      } catch (_error) {
+        // Try the next provider so the converter works across more networks.
+      } finally {
+        window.clearTimeout(timeout);
+      }
     }
+
+    render();
   }
 
   function money(value, unit = "USDT", digits = 2) {
